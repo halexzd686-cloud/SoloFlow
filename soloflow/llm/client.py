@@ -26,6 +26,8 @@ class LLMResult(BaseModel):
     total_tokens: int = 0
     model: str = ""
     request_id: str | None = Field(default=None, description="API request ID")
+    attempts: int = 1
+    retry_errors: list[str] = Field(default_factory=list, description="可重试错误摘要")
 
 
 def _validate_target(base_url: str, api_key_env: str, model: str) -> str:
@@ -64,6 +66,21 @@ def _is_retryable_error(error: Exception) -> bool:
     return False
 
 
+def _error_summary(error: Exception) -> str:
+    """Build a concise, secret-free summary for a retryable error."""
+    if isinstance(error, httpx.TimeoutException):
+        return "请求超时 (timeout)"
+    if isinstance(error, httpx.TransportError):
+        return "网络连接错误 (transport)"
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        if status == 429:
+            return "HTTP 429 (rate limit)"
+        if status >= 500:
+            return f"HTTP {status} (server error)"
+    return "可重试的临时错误"
+
+
 def _missing_key_error(api_key_env: str) -> RuntimeError:
     return RuntimeError(
         "未设置 DeepSeek API Key。请选择一种方式配置：\n"
@@ -80,6 +97,9 @@ def _stream_result(
     payload: dict,
     model: str,
     on_chunk: Callable[[str], None] | None,
+    *,
+    attempts: int = 1,
+    retry_errors: list[str] | None = None,
 ) -> LLMResult:
     chunks: list[str] = []
     usage = (0, 0, 0)
@@ -111,6 +131,8 @@ def _stream_result(
         total_tokens=usage[2],
         model=actual_model,
         request_id=request_id,
+        attempts=attempts,
+        retry_errors=list(retry_errors or []),
     )
 
 
@@ -132,7 +154,7 @@ def chat(
     base_url = _validate_target(base_url, api_key_env, model)
     model = model.strip()
     if dry_run:
-        return LLMResult(content="[DRY RUN]", model=model)
+        return LLMResult(content="[DRY RUN]", model=model, attempts=1, retry_errors=[])
 
     api_key = _get_api_key(api_key_env)
     if not api_key:
@@ -150,11 +172,21 @@ def chat(
     if stream:
         payload["stream_options"] = {"include_usage": True}
 
+    retry_errors: list[str] = []
     for attempt in range(max_retries + 1):
         try:
             with httpx.Client(timeout=timeout) as client:
                 if stream:
-                    return _stream_result(client, url, headers, payload, model, on_chunk)
+                    return _stream_result(
+                        client,
+                        url,
+                        headers,
+                        payload,
+                        model,
+                        on_chunk,
+                        attempts=attempt + 1,
+                        retry_errors=retry_errors,
+                    )
                 response = client.post(url, headers=headers, json=payload)
                 response.raise_for_status()
                 data = response.json()
@@ -166,10 +198,13 @@ def chat(
                     total_tokens=total_tokens,
                     model=data.get("model", model),
                     request_id=data.get("id"),
+                    attempts=attempt + 1,
+                    retry_errors=list(retry_errors),
                 )
         except Exception as error:
             if attempt >= max_retries or not _is_retryable_error(error):
                 raise
+            retry_errors.append(_error_summary(error))
             delay = 2**attempt
             console.print(f"[yellow]DeepSeek 调用失败，{delay}s 后重试[/yellow]")
             time.sleep(delay)

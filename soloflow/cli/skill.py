@@ -8,6 +8,11 @@ from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
 
+from soloflow.core.skill_discovery import (
+    DISCOVERY_QUESTIONS,
+    DiscoveryAnswers,
+    build_discovered_skill,
+)
 from soloflow.core.skill_loader import (
     find_skill,
     list_available_skills,
@@ -305,6 +310,7 @@ def run(
     model: str | None = typer.Option(None, "--model", help="临时覆盖工作手册的 DeepSeek 模型"),
     dry_run: bool = typer.Option(False, "--dry-run", help="仅显示 prompt，不调用 LLM"),
     stream: bool = typer.Option(False, "--stream", "-s", help="流式输出（逐 token 实时打印）"),
+    heal: bool = typer.Option(False, "--heal", help="重试成功后把自愈防护规则写回工作手册"),
 ):
     """用工作手册执行任务。
 
@@ -347,7 +353,60 @@ def run(
     # 实际执行
     from soloflow.core.runner import run_skill
 
-    run_skill(skill, user_input, count=count, model=model, stream=stream)
+    run_skill(
+        skill,
+        user_input,
+        count=count,
+        model=model,
+        stream=stream,
+        heal=heal,
+        skill_path=spath,
+    )
+
+
+@app.command("discover")
+def discover(
+    task: str | None = typer.Option(None, "--task", help="今天最耗时的重复任务"),
+    io: str | None = typer.Option(None, "--io", help="输入素材与期望输出格式"),
+    pitfalls: str | None = typer.Option(None, "--pitfalls", help="最容易出错或需避免的坑"),
+    name: str | None = typer.Option(None, "--name", help="工作手册名称（可选，kebab-case）"),
+    output_dir: str = typer.Option("./playbooks", "--output-dir", "-o", help="输出目录"),
+    save: bool = typer.Option(True, "--save/--no-save", help="保存草稿或仅预览"),
+):
+    """每日 3 问，挖掘可自动化的重复工作并生成工作手册草稿。"""
+    console.print()
+    console.print(
+        Panel.fit("[bold cyan]SoloFlow - 每日 3 问需求自挖掘[/bold cyan]", border_style="cyan")
+    )
+
+    if not task:
+        task = _multiline_prompt(DISCOVERY_QUESTIONS[0])
+    if not io:
+        io = _multiline_prompt(DISCOVERY_QUESTIONS[1])
+    if not pitfalls:
+        pitfalls = _multiline_prompt(DISCOVERY_QUESTIONS[2])
+
+    answers = DiscoveryAnswers(
+        repetitive_task=task or "",
+        io_spec=io or "",
+        pitfalls=pitfalls or "",
+        skill_name=name,
+    )
+    skill = build_discovered_skill(answers)
+
+    issues = validate_skill(skill)
+    if issues:
+        console.print("\n[yellow]草稿校验提示:[/yellow]")
+        for issue in issues:
+            console.print(f"  [dim]• {issue}[/dim]")
+
+    if save:
+        saved_path = save_playbook(skill, Path(output_dir) / skill.meta.name)
+        console.print(f"\n[green][OK] 已生成工作手册草稿: {saved_path}[/green]")
+        console.print(f"[dim]Next: sf playbook run {skill.meta.name} <task>[/dim]")
+    else:
+        console.print("\n[bold yellow]── 预览 (no-save) ──[/bold yellow]")
+        console.print(Syntax(skill.full_prompt, "markdown", theme="monokai"))
 
 
 # ── 辅助函数 ──
