@@ -50,15 +50,24 @@ def test_build_discovered_skill_kebab_cases_names():
 
 
 def test_suggest_template_key_is_deterministic():
-    assert suggest_template_key(
-        DiscoveryAnswers(repetitive_task="写文章", io_spec="markdown", pitfalls="")
-    ) == "writer"
-    assert suggest_template_key(
-        DiscoveryAnswers(repetitive_task="代码审查", io_spec="diff", pitfalls="")
-    ) == "reviewer"
-    assert suggest_template_key(
-        DiscoveryAnswers(repetitive_task="市场调研", io_spec="报告", pitfalls="")
-    ) == "researcher"
+    assert (
+        suggest_template_key(
+            DiscoveryAnswers(repetitive_task="写文章", io_spec="markdown", pitfalls="")
+        )
+        == "writer"
+    )
+    assert (
+        suggest_template_key(
+            DiscoveryAnswers(repetitive_task="代码审查", io_spec="diff", pitfalls="")
+        )
+        == "reviewer"
+    )
+    assert (
+        suggest_template_key(
+            DiscoveryAnswers(repetitive_task="市场调研", io_spec="报告", pitfalls="")
+        )
+        == "researcher"
+    )
 
 
 def test_discover_cli_saves_non_interactively(tmp_path):
